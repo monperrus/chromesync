@@ -77,13 +77,31 @@ class ChromeProfile:
         prefs = json.loads((self.path / "Preferences").read_text())
         return str(prefs["google"]["services"]["last_username"])
 
+    def account_id(self) -> str | None:
+        """Gaia id of the account Chrome syncs with (Preferences google.services.account_id), if set."""
+        prefs = json.loads((self.path / "Preferences").read_text())
+        value = prefs.get("google", {}).get("services", {}).get("account_id")
+        return str(value) if value else None
+
     def refresh_token(self) -> str:
-        """The signed-in account's OAuth refresh token (Web Data, table token_service)."""
+        """The sync account's OAuth refresh token (Web Data, table token_service).
+
+        Chrome keeps one token per Google account signed in to the browser (service
+        ``AccountId-<gaia id>``); the sync account is the one named in Preferences. A profile without
+        that preference must hold exactly one token.
+        """
         rows = _query(self.path / "Web Data", "SELECT service, encrypted_token FROM token_service")
-        tokens = [self.oscrypt.decrypt(bytes(t)) for s, t in rows if str(s).startswith("AccountId-")]  # type: ignore[call-overload]
-        if len(tokens) != 1:
+        tokens = {str(s): bytes(t) for s, t in rows if str(s).startswith("AccountId-")}  # type: ignore[call-overload]
+        account = self.account_id()
+        if account is not None:
+            if f"AccountId-{account}" not in tokens:
+                raise LookupError(f"no token for the sync account {account} ({len(tokens)} account tokens)")
+            chosen = tokens[f"AccountId-{account}"]
+        elif len(tokens) == 1:
+            chosen = next(iter(tokens.values()))
+        else:
             raise LookupError(f"expected one signed-in account token, found {len(tokens)}")
-        return tokens[0].decode()
+        return self.oscrypt.decrypt(chosen).decode()
 
     def trusted_vault_keys(self) -> list[bytes]:
         """Keys of the account's trusted vault ("on-device encryption"), oldest first."""
